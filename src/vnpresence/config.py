@@ -146,6 +146,23 @@ class AppConfig:
     cache_days: int = 30
     #: Enabled plugin names; empty means "all installed plugins".
     enabled_plugins: list[str] = field(default_factory=list)
+    #: The profile header over the library: a name, a round avatar and a
+    #: background (a still picture, or an animated GIF / WebP). The pictures
+    #: are copies inside the VNPresence folder's ``profile`` directory, so
+    #: moving or deleting the original does not break them. Empty: defaults.
+    profile_name: str = ""
+    profile_avatar: str = ""
+    profile_background: str = ""
+    #: Which status the library is filtered to: "all", or one of backlog,
+    #: playing, finished, completed, stalled, dropped.
+    library_filter: str = "all"
+    #: Turn the window's movement off: the tab slides, smooth scrolling, the
+    #: header's entrance and drifting background, fades and the launch intro.
+    #: Everything still works; it just arrives without moving.
+    reduce_motion: bool = False
+    #: Play a short intro while a game is starting (Play only). Off unless
+    #: chosen; it never delays the game and closes when its window appears.
+    launch_intro: bool = False
 
     @classmethod
     def load(cls, path: Path | None = None) -> AppConfig:

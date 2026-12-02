@@ -701,17 +701,24 @@ def selfcheck() -> None:
     try:
         from . import (  # noqa: F401
             banner,
+            brief,
             chart,
             claims,
             cover_colors,
             details_window,
+            easing,
+            intro,
             journal,
+            library_stats,
             library_view,
             motion,
+            profile_header,
             screenshots,
             session_log,
             shell,
             stats,
+            stats_window,
+            status,
             vndb_list,
         )
     except Exception as exc:  # pragma: no cover

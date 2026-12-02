@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from vnpresence import chart, shell, stats, vndb_list
+from vnpresence import shell, stats, vndb_list
 from vnpresence.config import AppConfig
 from vnpresence.launcher import LaunchError, build_command, launch_mode
 from vnpresence.models import GameProfile
@@ -120,22 +120,6 @@ def test_an_old_cache_still_draws_a_cover(tmp_path):
     (tmp_path / "vndb" / "v1.json").write_text(json.dumps({"title": "Old", "_schema": 4}))
     assert client.peek("v1").title == "Old"
     assert client._read_cache("v1") is None  # but get() fetches the new fields
-
-
-# -- chart layout -----------------------------------------------------------
-def test_bars_sit_on_the_baseline_and_the_tallest_is_labelled():
-    points = stats.daily(entry(_2026_10_15=3600, _2026_10_14=1800), 30, TODAY)
-    plan = chart.layout(points, 600, 230)
-    assert len(plan.bars) == 2
-    assert all(bar.y1 == plan.bars[0].y1 for bar in plan.bars)
-    assert plan.peak.seconds == 3600
-    assert plan.bars[-1].x1 <= 600  # inside the canvas
-    assert 4 <= len(plan.labels) <= 8
-
-
-def test_an_empty_chart_has_an_axis_and_no_bars():
-    plan = chart.layout(stats.daily(None, 30, TODAY), 600, 230)
-    assert plan.bars == [] and plan.peak is None and plan.gridlines
 
 
 # -- your VNDB list ---------------------------------------------------------

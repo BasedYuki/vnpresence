@@ -374,19 +374,10 @@ def apply_page(root, palette: Palette) -> None:  # pragma: no cover - needs a re
     style.map("Page.Chip.Toolbutton",
               background=[("selected", palette.accent), ("active", palette.hover)],
               foreground=[("selected", palette.accent_text), ("disabled", palette.muted)])
-    style.configure("Page.TNotebook", background=palette.background, borderwidth=0,
-                    tabmargins=(0, 0, 0, 0), lightcolor=palette.background,
-                    darkcolor=palette.background, bordercolor=palette.background)
-    style.configure("Page.TNotebook.Tab", background=palette.background,
-                    foreground=palette.muted, padding=(16, 8), borderwidth=0,
-                    lightcolor=palette.background, bordercolor=palette.background,
-                    font=("Segoe UI", 10, "bold"))
-    style.map("Page.TNotebook.Tab",
-              background=[("selected", palette.surface), ("active", palette.hover)],
-              foreground=[("selected", palette.accent)],
-              lightcolor=[("selected", palette.accent)])
     style.configure("Page.Link.TLabel", background=palette.surface,
                     foreground=palette.accent, font=("Segoe UI", 9, "underline"))
+    style.configure("Page.Note.TLabel", background=palette.surface,
+                    foreground=palette.accent, font=("Segoe UI", 10, "bold"))
     style.configure("Page.Tag.TLabel", background=chip, foreground=palette.text,
                     padding=(8, 3))
     style.configure("Page.TCheckbutton", background=palette.surface,

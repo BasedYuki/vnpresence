@@ -72,8 +72,12 @@ def format_time_played(seconds: float | None) -> str:
 
 
 def row_values(profile: GameProfile, entry: Entry | None = None,
-               now: _dt.datetime | None = None) -> tuple[str, str, str, str, str, str]:
-    """One line of the list: game, time, last played, sessions, privacy, VNDB."""
+               now: _dt.datetime | None = None) -> tuple[str, str, str, str, str, str, str]:
+    """One line of the list: game, time, last played, sessions, privacy, VNDB,
+    status. Status is last so the older columns keep their places; the list
+    shows it second (``displaycolumns``)."""
+    from .status import effective, label
+
     entry = entry or Entry()
     return (
         profile.title,
@@ -82,6 +86,7 @@ def row_values(profile: GameProfile, entry: Entry | None = None,
         str(entry.sessions) if entry.sessions else "-",
         profile.privacy.value,
         profile.vndb_id or "-",
+        label(effective(profile, entry.seconds)),
     )
 
 

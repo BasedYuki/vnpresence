@@ -26,6 +26,10 @@ class PrivacyMode(str, Enum):
     AUTO = "auto"
 
 
+#: Every status a game can have, in the order the library shows them.
+GAME_STATUSES = ("playing", "backlog", "finished", "completed", "stalled", "dropped")
+
+
 def slugify(value: str) -> str:
     """Turn a title into a stable, filesystem-safe profile id."""
     value = unicodedata.normalize("NFKD", value)
@@ -84,6 +88,20 @@ class GameProfile:
     plugin_options: dict[str, Any] = field(default_factory=dict)
     metadata_provider: str | None = None  # force a MetadataProvider by name
 
+    #: Where the reader is with it: backlog, playing, finished, completed,
+    #: stalled or dropped. Empty means "never chosen" and reads as playing
+    #: for a game with time on it and backlog for one without (see
+    #: ``status.effective``), so libraries from before 0.19 need no migration.
+    status: str = ""
+    #: When the status first became playing / finished / completed (ISO
+    #: dates). Written as it changes, never guessed for the past.
+    started_at: str | None = None
+    finished_at: str | None = None
+    completed_at: str | None = None
+    #: A GIF, WebP or still picture to play while this game starts (the
+    #: launch intro), copied into the VNPresence folder. Empty: built-in.
+    intro: str = ""
+
     #: Old profile keys and what they are called now. Profiles written by an
     #: older version have to keep loading: renaming a key without an alias
     #: would turn someone's library into "unknown profile key" errors.
@@ -111,6 +129,16 @@ class GameProfile:
             data["process_names"] = [data["process_names"]]
         if data.get("vndb_id"):
             data["vndb_id"] = normalise_vndb_id(str(data["vndb_id"]))
+        if "status" in data:
+            # A hand-edited or future value is not worth refusing a profile
+            # over: it falls back to "never chosen".
+            value = str(data["status"] or "").strip().lower()
+            data["status"] = value if value in GAME_STATUSES else ""
+        for key in ("started_at", "finished_at", "completed_at"):
+            if data.get(key) is not None:
+                data[key] = str(data[key])
+        if data.get("path") is None:
+            data["path"] = ""
         return cls(**data)
 
     def to_dict(self) -> dict[str, Any]:

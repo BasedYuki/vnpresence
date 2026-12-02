@@ -556,7 +556,8 @@ def test_a_row_shows_what_you_look_a_game_up_by():
 
     profile = _profile("sg", "STEINS;GATE", vndb_id="v2002")
     entry = Entry(seconds=12 * 3600 + 40 * 60, sessions=7, last_played="")
-    title, played, last, sessions, privacy, vndb = gui.row_values(profile, entry)
+    title, played, last, sessions, privacy, vndb, status = gui.row_values(profile, entry)
+    assert status == "Playing"
     assert title == "STEINS;GATE"
     assert played == "12h 40m"   # the column header already says "Time played"
     assert sessions == "7"

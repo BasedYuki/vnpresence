@@ -304,6 +304,33 @@ class GameSession:
         except Exception:  # pragma: no cover - the history is not load-bearing
             log.debug("could not log the session for %s", self.profile.id, exc_info=True)
 
+    def _mark_started(self, notify: Callable[[str, str], None]) -> None:
+        """A backlog game that is now running is a game being played.
+
+        Read fresh from the library and saved straight back, so a status the
+        window changed a moment ago is not overwritten by this session's copy.
+        Never raises: the status is bookkeeping, the evening is not.
+        """
+        try:
+            from . import status
+            from .library import Library
+
+            library = Library()
+            profile = library.get(self.profile.id)
+            if profile is None:
+                return
+            if not status.on_session_start(profile, self.playtime.total(profile.id)):
+                return
+            library.save(profile)
+            self.profile.status = profile.status
+            self.profile.started_at = profile.started_at
+            notify("status", f"{profile.title} moved from the backlog to Playing")
+            from .vndb_list import sync_status
+
+            sync_status(profile)
+        except Exception:  # pragma: no cover - disk trouble
+            log.debug("could not update the status of %s", self.profile.id, exc_info=True)
+
     # -- run --------------------------------------------------------------
     def run(
         self,
@@ -333,6 +360,7 @@ class GameSession:
             notify("privacy", "18+ or private game: showing a neutral activity")
 
         tracked = self._start_game(attach=attach)
+        self._mark_started(notify)
         self.start_time = tracked.started_at
         self._timer_start = tracked.started_at
         self._tracked_pid = tracked.pid

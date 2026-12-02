@@ -64,11 +64,18 @@ def test_time_played_drops_the_word_the_column_already_says():
     assert format_time_played(None) == "-"
 
 
-def test_a_row_carries_all_six_columns():
+def test_a_row_carries_every_column_with_the_status_last():
     profile = GameProfile(id="sg", title="STEINS;GATE", vndb_id="v2002")
     entry = Entry(seconds=3600, sessions=4, last_played=stamp(1))
     assert row_values(profile, entry, NOW) == (
-        "STEINS;GATE", "1h", "Yesterday", "4", "auto", "v2002")
+        "STEINS;GATE", "1h", "Yesterday", "4", "auto", "v2002", "Playing")
+
+
+def test_a_game_never_opened_reads_as_backlog_until_a_status_is_chosen():
+    profile = GameProfile(id="sg", title="STEINS;GATE")
+    assert row_values(profile, None, NOW)[-1] == "Backlog"
+    profile.status = "dropped"
+    assert row_values(profile, None, NOW)[-1] == "Dropped"
 
 
 # -- cards: the grid and the details page ---------------------------------

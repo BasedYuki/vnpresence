@@ -201,3 +201,41 @@ def set_rating(account: Account, vndb_id: str, rating: int | float | None, *,
     _require_write(account)
     _call("PATCH", f"/ulist/{normalise_vndb_id(vndb_id)}", account.token,
           body={"vote": vote_for(rating)}, session=session)
+
+
+def sync_status(profile, *, account: Account | None = None, wait: bool = False,
+                done=None) -> bool:
+    """Send a game's status to the reader's VNDB list, if that is set up.
+
+    Only when an account with write access is connected and the game is
+    linked; backlog is never sent (it stays on this computer - VNDB's Wishlist
+    means something else). Off the calling thread unless ``wait``: a slow VNDB
+    must not hold up a game starting or the window. ``done(message)`` is
+    called with what happened, from whichever thread did the work.
+
+    Returns whether anything is being sent.
+    """
+    from .status import effective, vndb_label
+
+    account = account or load_account()
+    label = vndb_label(effective(profile))
+    if account is None or not account.can_write or not profile.vndb_id or label is None:
+        return False
+    vndb_id = profile.vndb_id
+
+    def work() -> None:
+        try:
+            set_status(account, vndb_id, label)
+            message = f"Saved to your VNDB list: {STATUSES[label]}"
+        except (VNDBListError, ValueError) as exc:
+            message = str(exc)
+        if done is not None:
+            done(message)
+
+    if wait:
+        work()
+    else:
+        import threading
+
+        threading.Thread(target=work, daemon=True).start()
+    return True

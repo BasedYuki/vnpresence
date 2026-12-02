@@ -28,6 +28,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from . import (
     banner,
+    brief,
     chart,
     cover_colors,
     covers,
@@ -37,6 +38,7 @@ from . import (
     session_log,
     shell,
     stats,
+    status,
     theme,
     vndb_list,
 )
@@ -66,8 +68,11 @@ class DetailsWindow(tk.Toplevel):
         self.app = app
         self.profile = profile
         self.title(profile.title)
-        self.geometry("1120x860")
-        self.minsize(900, 640)
+        # A laptop at 150 % has ~720 px of height to give; never open taller
+        # than the screen.
+        height = min(920, max(self.winfo_screenheight() - 90, 600))
+        self.geometry(f"1120x{height}")
+        self.minsize(900, min(640, height))
         self.transient(app)
         self.metadata = None
         self.account = vndb_list.load_account()
@@ -80,6 +85,7 @@ class DetailsWindow(tk.Toplevel):
         self.after(100, self._drain)
         self.bind("<Escape>", lambda _e: self.destroy())
         self._build()
+        motion.fade_in(self)
         self.focus_set()
         self._load_in_background()
 
@@ -116,6 +122,7 @@ class DetailsWindow(tk.Toplevel):
         self.configure(background=self.palette.background)
 
         self._banner()
+        self._glance()
         self._numbers()
         self.message = tk.StringVar()
         ttk.Label(self, textvariable=self.message, style="Muted.TLabel",
@@ -202,6 +209,56 @@ class DetailsWindow(tk.Toplevel):
                                fill=palette.accent, font=("Segoe UI", 10, "bold"),
                                width=width - x - 30)
         canvas.create_window(x, top + BANNER_COVER[1] - 4, window=self._banner_bar, anchor="sw")
+
+    # -- at a glance ---------------------------------------------------------------
+    def _glance(self) -> None:
+        """What the novel is and where you are with it, before any tab.
+
+        All from the cache and this computer's files. A private game keeps
+        only the reader's own facts (``brief.build`` with ``hide``)."""
+        outer = ttk.Frame(self, padding=(20, 12, 20, 0))
+        outer.pack(fill="x")
+        card = ttk.Frame(outer, style="Card.TFrame", padding=(16, 12))
+        card.pack(fill="x")
+        card.columnconfigure(0, weight=3, uniform="glance")
+        card.columnconfigure(1, weight=2, uniform="glance")
+        self._glance_box = card
+        self._fill_glance()
+
+    def _fill_glance(self) -> None:
+        card = self._glance_box
+        for child in card.winfo_children():
+            child.destroy()
+        record = journal.load(self.profile.id)
+        info = brief.build(self.profile, self.metadata, self.entry, record,
+                           read_note(self.profile.id), hide=self.card.hide_cover)
+        left = ttk.Frame(card, style="Inner.TFrame")
+        left.grid(row=0, column=0, sticky="nsew", padx=(0, 24))
+        ttk.Label(left, text="AT A GLANCE", style="StatName.TLabel").pack(anchor="w")
+        summary = info.summary or (
+            "Link it to VNDB and a few lines about it show here." if not self.profile.vndb_id
+            else "Kept private: only your own numbers show for this one."
+            if self.card.hide_cover else "Fetching from VNDB…")
+        text = ttk.Label(left, text=summary, style="Card.TLabel" if info.summary else
+                         "CardMuted.TLabel", justify="left", wraplength=560)
+        text.pack(anchor="w", fill="x", pady=(6, 0))
+        left.bind("<Configure>", lambda e, t=text: _quietly(
+            lambda: t.configure(wraplength=max(e.width - 8, 200))))
+        if info.left_off:
+            ttk.Label(left, text=info.left_off, style="Page.Note.TLabel").pack(
+                anchor="w", pady=(8, 0))
+
+        right = ttk.Frame(card, style="Inner.TFrame")
+        right.grid(row=0, column=1, sticky="nsew")
+        for heading, pairs in (("YOU", info.progress), ("VNDB", info.facts)):
+            if not pairs:
+                continue
+            ttk.Label(right, text=heading, style="StatName.TLabel").pack(anchor="w")
+            line = "   ·   ".join(
+                value if name in ("Status", "Played") or heading == "VNDB" else f"{name} {value}"
+                for name, value in pairs)
+            ttk.Label(right, text=line, style="Card.TLabel", wraplength=420,
+                      justify="left").pack(anchor="w", pady=(4, 10))
 
     # -- the numbers ----------------------------------------------------------------
     def _numbers(self) -> None:
@@ -326,6 +383,24 @@ class DetailsWindow(tk.Toplevel):
 
     # -- VNDB list ------------------------------------------------------------------
     def _vndb_block(self, parent) -> None:
+        # Where the reader is with it: saved here, and sent to the VNDB list
+        # when one is connected (the backlog stays on this computer).
+        ttk.Label(parent, text="Status", style="CardHeading.TLabel").pack(anchor="w")
+        self.status_var = tk.StringVar(value=status.effective(self.profile, self.entry.seconds))
+        self.status_buttons = []
+        keys = list(status.LABELS)
+        for start in (0, 3):
+            row = ttk.Frame(parent, style="Inner.TFrame")
+            row.pack(fill="x", pady=(8 if start == 0 else 4, 0))
+            for key in keys[start:start + 3]:
+                button = ttk.Radiobutton(row, text=status.label(key), value=key,
+                                         variable=self.status_var,
+                                         style="Page.Chip.Toolbutton",
+                                         command=lambda k=key: self._status_clicked(k))
+                button.pack(side="left", padx=(0, 4))
+                self.status_buttons.append(button)
+        ttk.Separator(parent, orient="horizontal").pack(fill="x", pady=14)
+
         head = ttk.Frame(parent, style="Inner.TFrame")
         head.pack(fill="x")
         ttk.Label(head, text="On your VNDB list", style="CardHeading.TLabel").pack(side="left")
@@ -334,18 +409,6 @@ class DetailsWindow(tk.Toplevel):
                             style="CardMuted.TLabel", cursor="hand2")
             who.pack(side="right")
             who.bind("<Button-1>", lambda _e: self._disconnect())
-
-        self.status_var = tk.IntVar(value=0)
-        self._last_status = 0
-        row = ttk.Frame(parent, style="Inner.TFrame")
-        row.pack(fill="x", pady=(12, 0))
-        self.status_buttons = []
-        for value, text in vndb_list.STATUSES.items():
-            button = ttk.Radiobutton(row, text=text, value=value, variable=self.status_var,
-                                     style="Page.Chip.Toolbutton",
-                                     command=lambda v=value: self._status_clicked(v))
-            button.pack(side="left", padx=(0, 4))
-            self.status_buttons.append(button)
 
         row = ttk.Frame(parent, style="Inner.TFrame")
         row.pack(fill="x", pady=(10, 0))
@@ -373,33 +436,45 @@ class DetailsWindow(tk.Toplevel):
             self._lock_list("Reading your list…")
 
     def _lock_list(self, why: str) -> None:
-        for widget in (*self.status_buttons, self.rating_box):
-            with contextlib.suppress(Exception):
-                widget.state(["disabled"])
+        with contextlib.suppress(Exception):
+            self.rating_box.state(["disabled"])
         self.vndb_note.set(why)
 
     def _unlock_list(self) -> None:
-        for button in self.status_buttons:
-            button.state(["!disabled"])
         self.rating_box.state(["!disabled", "readonly"])
         if self.account is not None and not self.account.can_write:
             self.vndb_note.set("This token can read your list but not change it. Make a "
                                "new one with “Write to my list” ticked.")
         else:
-            self.vndb_note.set("Saved to your VNDB list as you pick.")
+            self.vndb_note.set("Your rating, and the status above (except Backlog), go to "
+                               "your VNDB list as you pick.")
 
     def _show_entry(self, entry: vndb_list.ListEntry) -> None:
-        self.status_var.set(entry.status or 0)
         self.rating_var.set(str(entry.rating) if entry.rating else "-")
         self._unlock_list()
+        theirs = status.from_vndb(entry.status)
+        mine = status.effective(self.profile, self.entry.seconds)
+        if theirs and status.vndb_label(mine) != entry.status:
+            self.vndb_note.set(f"VNDB has it as {status.label(theirs)}. Pick a status above "
+                               "to send yours.")
 
-    def _status_clicked(self, value: int) -> None:
-        # Clicking the status that is already lit takes it off again.
-        status = None if value == self._last_status else value
-        self.status_var.set(status or 0)
-        self._last_status = status or 0
-        self._send(lambda: vndb_list.set_status(self.account, self.profile.vndb_id, status),
-                   f"Saved: {vndb_list.STATUSES[status]}" if status else "Status cleared")
+    def _status_clicked(self, value: str) -> None:
+        """Saved locally at once; the window sends it on to VNDB if connected."""
+        self.app.set_status(value, self.profile.id)
+        fresh = self.app.library.get(self.profile.id)
+        if fresh is not None:
+            self.profile = fresh
+        self.message.set(f"{self.profile.title}: {status.label(value)}")
+
+    def status_changed(self) -> None:
+        """The status changed (here or from the library's menu): show it."""
+        fresh = self.app.library.get(self.profile.id)
+        if fresh is not None:
+            self.profile = fresh
+        with contextlib.suppress(Exception):
+            self.status_var.set(status.effective(self.profile, self.entry.seconds))
+        with contextlib.suppress(Exception):
+            self._fill_glance()
 
     def _rating_chosen(self) -> None:
         text = self.rating_var.get()
@@ -546,8 +621,16 @@ class DetailsWindow(tk.Toplevel):
             self._show_routes()
 
     def _tick(self, index: int, done: bool) -> None:
-        journal.set_done(self.profile.id, index, done)
+        record = journal.set_done(self.profile.id, index, done)
         self._show_routes()
+        self._fill_glance()
+        # The last route ticked: offer Completed - never set it silently.
+        if done and status.offer_completed(self.profile, record.progress(), self.entry.seconds) \
+                and messagebox.askyesno(
+                    "Every route finished",
+                    f"That was the last route of {self.profile.title}.\n\n"
+                    "Mark it as Completed?", parent=self):
+            self._status_clicked(status.COMPLETED)
 
     def _remove_route(self, index: int) -> None:
         journal.remove_route(self.profile.id, index)
@@ -563,6 +646,7 @@ class DetailsWindow(tk.Toplevel):
         with contextlib.suppress(Exception):
             self.app.load_note()
         self._show_routes()
+        self._fill_glance()
         self._banner_width = 0
         self._paint_banner(self.banner.winfo_width())
         self.message.set(f"Discord now shows: {name}")
@@ -866,6 +950,51 @@ class DetailsWindow(tk.Toplevel):
                   wraplength=700, justify="left").pack(anchor="w", pady=(10, 0))
         self._describe_launch()
 
+        ttk.Separator(tab, orient="horizontal").pack(fill="x", pady=16)
+        ttk.Label(tab, text="Launch intro", style="CardHeading.TLabel").pack(anchor="w")
+        row = ttk.Frame(tab, style="Inner.TFrame")
+        row.pack(fill="x", pady=(12, 0))
+        ttk.Button(row, text="Choose a GIF / WebP / picture…", style="Card.TButton",
+                   command=self._choose_intro).pack(side="left")
+        ttk.Button(row, text="Use the built-in intro", style="Card.TButton",
+                   command=self._clear_intro).pack(side="left", padx=(8, 0))
+        self.intro_note = tk.StringVar()
+        ttk.Label(tab, textvariable=self.intro_note, style="CardMuted.TLabel",
+                  wraplength=700, justify="left").pack(anchor="w", pady=(10, 0))
+        self._describe_intro()
+
+    def _describe_intro(self) -> None:
+        on = getattr(self.app.config_data, "launch_intro", False)
+        which = ("your own: " + self.profile.intro.replace("\\", "/").rsplit("/", 1)[-1]
+                 if self.profile.intro else "the built-in one, made from this game's cover")
+        self.intro_note.set(
+            f"Plays while the game starts: {which}.\n" + (
+                "" if on else "Intros are off - switch them on under Profile ▾ in the "
+                              "library.") + (
+                "\nThis game is private, so it gets a plain intro with no cover or title."
+                if self.card.hide_cover else ""))
+
+    def _choose_intro(self) -> None:
+        from .profile_header import PICTURE_TYPES, store_picture
+
+        chosen = filedialog.askopenfilename(parent=self, title="Choose an intro",
+                                            filetypes=PICTURE_TYPES)
+        if not chosen:
+            return
+        try:
+            stored = store_picture(chosen, f"intro-{self.profile.id}")
+        except OSError as exc:
+            self.message.set(f"Could not use that file: {exc}")
+            return
+        self.profile.intro = str(stored)
+        self.app.library.save(self.profile)
+        self._describe_intro()
+
+    def _clear_intro(self) -> None:
+        self.profile.intro = ""
+        self.app.library.save(self.profile)
+        self._describe_intro()
+
     def _describe_launch(self) -> None:
         mode = self.launch_var.get()
         config = self.app.config_data
@@ -944,11 +1073,11 @@ class DetailsWindow(tk.Toplevel):
         self._show_progress()
         if fresher:
             self._show_about()
+            self._fill_glance()
             self._banner_width = 0
             self._paint_banner(self.banner.winfo_width())
 
     def _got_entry(self, entry) -> None:
-        self._last_status = entry.status or 0
         self._show_entry(entry)
 
     # -- actions --------------------------------------------------------------------

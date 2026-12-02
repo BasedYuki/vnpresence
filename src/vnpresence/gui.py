@@ -17,13 +17,26 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import queue
+import re
 import subprocess
 import sys
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-from . import __version__, covers, motion, screenshots, startup, theme, update
+from . import (
+    __version__,
+    covers,
+    library_stats,
+    motion,
+    profile_header,
+    screenshots,
+    startup,
+    status,
+    theme,
+    update,
+)
 from .config import AppConfig
 from .daemon import running_pid, spawn_background, stop_background
 from .emulators import is_emulator, is_rom, rom_kind
@@ -147,6 +160,12 @@ class App(tk.Tk):
         self._cards: list[Card] = []
         self._fetching_covers = False
         self._details = None
+        self._stats = None
+        self._intro = None
+        #: Work finished on background threads waits here for Tk's thread:
+        #: Tk must only ever be touched from the thread that runs it.
+        self._inbox: queue.Queue = queue.Queue()
+        motion.set_reduced(self.config_data.reduce_motion)
 
         self.geometry(self.config_data.window_geometry or DEFAULT_GEOMETRY)
         if self.config_data.start_maximized:
@@ -156,6 +175,9 @@ class App(tk.Tk):
         self._repair_double_counting()
         self.refresh()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.after(50, self._drain)
+        # Once the window is on screen, the header rises into place.
+        self.after(120, lambda: _quietly(self.header.entrance))
         # Off the main thread and a moment late: a slow GitHub must never keep
         # the window from appearing.
         if self.config_data.check_updates:
@@ -167,13 +189,28 @@ class App(tk.Tk):
     def _build_widgets(self) -> None:
         self.palette = theme.apply(self, self.config_data.theme)
 
+        # The profile band: background, avatar, name, and the library's numbers.
+        config = self.config_data
+        self.header = profile_header.ProfileHeader(
+            self, self.palette, name=config.profile_name, avatar=config.profile_avatar,
+            background=config.profile_background, later=self._later,
+            on_filter=self.set_status_filter, on_hours=self.open_stats,
+            on_menu=self._profile_menu_at,
+        )
+        self.header.pack(fill="x")
+
         frame = ttk.Frame(self, padding=(14, 12))
         frame.pack(fill="both", expand=True)
 
-        # Header: what this is, and the two things that are not about a game.
+        # Top row: the status chips on the left, the app's own buttons right.
         header = ttk.Frame(frame)
         header.pack(fill="x")
-        ttk.Label(header, text="Your library", style="Heading.TLabel").pack(side="left")
+        self.status_filter = tk.StringVar(value=config.library_filter or "all")
+        self.status_chips = motion.PillSwitch(
+            header, [("all", "All")], self.status_filter, self.palette,
+            command=self._status_chip_chosen,
+        )
+        self.status_chips.pack(side="left")
         ttk.Button(header, text="Updates", command=self.check_for_updates).pack(side="right")
         # Where the program lives: source, issues, releases.
         ttk.Button(header, text="GitHub \u2197", command=self.open_project_page).pack(
@@ -186,6 +223,10 @@ class App(tk.Tk):
         theme_box.pack(side="right", padx=8)
         theme_box.bind("<<ComboboxSelected>>", lambda _e: self.apply_theme())
         ttk.Label(header, text="Theme", style="Muted.TLabel").pack(side="right")
+        ttk.Button(header, text="Profile \u25be", command=self._profile_menu_button).pack(
+            side="right", padx=(0, 10))
+        ttk.Button(header, text="Stats", command=self.open_stats).pack(side="right",
+                                                                       padx=(0, 6))
 
         # Filter: a library of forty games needs one, and it costs one row.
         filter_row = ttk.Frame(frame)
@@ -224,11 +265,14 @@ class App(tk.Tk):
         self.library_area.pack(fill="both", expand=True)
         list_frame = self.list_frame = ttk.Frame(self.library_area)
         self.tree = ttk.Treeview(
-            list_frame, columns=("title", "read", "last", "sessions", "privacy", "vndb"),
+            list_frame,
+            columns=("title", "read", "last", "sessions", "privacy", "vndb", "status"),
+            displaycolumns=("title", "status", "read", "last", "sessions", "privacy", "vndb"),
             show="headings", height=11, selectmode="browse",
         )
         for column, heading, width, anchor in (
             ("title", "Game", 340, "w"),
+            ("status", "Status", 100, "center"),
             ("read", "Time played", 100, "e"),
             ("last", "Last played", 110, "center"),
             ("sessions", "Sessions", 80, "center"),
@@ -238,7 +282,12 @@ class App(tk.Tk):
             self.tree.heading(column, text=heading, command=lambda c=column: self.sort_by(c))
             self.tree.column(column, width=width, anchor=anchor)
         scroll = ttk.Scrollbar(list_frame, orient="vertical", command=self.tree.yview)
-        self.tree.configure(yscrollcommand=scroll.set)
+
+        def tree_scrolled(first, last) -> None:
+            scroll.set(first, last)
+            self._library_scrolled(float(first) > 0)
+
+        self.tree.configure(yscrollcommand=tree_scrolled)
         self.tree.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
         self._build_grid()
@@ -259,6 +308,10 @@ class App(tk.Tk):
         )
         self.play_button.pack(side="left")
         ttk.Button(actions, text="Add game\u2026", command=self.add_game).pack(
+            side="left", padx=(8, 0)
+        )
+        # From a VNDB search, with nothing to run yet: the backlog.
+        ttk.Button(actions, text="Add to backlog\u2026", command=self.add_to_backlog).pack(
             side="left", padx=(8, 0)
         )
         self.stop_button = ttk.Button(actions, text="Stop", command=self.stop_session)
@@ -354,12 +407,17 @@ class App(tk.Tk):
     def visible_profiles(self) -> list[GameProfile]:
         """The library, filtered by the box and in the chosen order."""
         query = self.filter_var.get() if hasattr(self, "filter_var") else ""
-        profiles = [p for p in self.library.load_all() if matches(p, query)]
         history = Playtime().load()
+        profiles = [p for p in self.library.load_all() if matches(p, query)]
+        chosen = self.status_filter.get() if hasattr(self, "status_filter") else "all"
+        profiles = library_stats.with_status(profiles, history, chosen)
 
         def key(profile: GameProfile):
             column = self.sort_column
             entry = history.get(profile.id)
+            if column == "status":
+                order = list(status.LABELS)
+                return order.index(status.effective(profile, entry.seconds if entry else 0))
             # Most first, for the three numbers: what you want at the top of a
             # "Last played" column is what you played last.
             if column == "read":
@@ -394,7 +452,61 @@ class App(tk.Tk):
             self.tree.selection_set(selected[0])
         if getattr(self, "view_var", None) is not None and self.view_var.get() == "grid":
             self.refresh_grid(shown, history)
+        self._update_counts(history)
         self.on_select()
+
+    def _update_counts(self, history=None) -> None:
+        """The header's counters and the chips' numbers: the whole library,
+        whatever the filter is showing."""
+        history = Playtime().load() if history is None else history
+        counts = library_stats.counts(self.library.load_all(), history)
+        chosen = self.status_filter.get() if hasattr(self, "status_filter") else "all"
+        with contextlib.suppress(Exception):
+            self.status_chips.set_options(profile_header.chip_options(counts, chosen))
+        with contextlib.suppress(Exception):
+            self.header.update_counts(counts, chosen)
+
+    # -- status: the backlog and after ----------------------------------------
+    def set_status_filter(self, wanted: str) -> None:
+        """A counter in the header or a chip: show only games with that status."""
+        if wanted not in ("all", *status.LABELS):
+            wanted = "all"
+        self.status_filter.set(wanted)
+        self.config_data.library_filter = wanted
+        with contextlib.suppress(Exception):
+            self.config_data.save()
+        self.refresh()
+
+    def _status_chip_chosen(self) -> None:
+        self.set_status_filter(self.status_filter.get())
+
+    def set_status(self, new: str, game_id: str | None = None) -> None:
+        """Right-click -> Set status, or the game page. Saved here at once and
+        sent to the VNDB list when one is connected (never the backlog)."""
+        profile = self.library.get(game_id) if game_id else self.selected_profile()
+        if profile is None:
+            return
+        if not status.change(profile, new):
+            return
+        self.library.save(profile)
+        self.refresh()
+        self.status.set(f"{profile.title}: {status.label(new)}")
+        from .vndb_list import sync_status
+
+        sync_status(profile, done=lambda message: self._later(
+            lambda: self.status.set(f"{profile.title}: {message}")))
+        details = self._details
+        if details is not None and getattr(details, "profile", None) is not None \
+                and details.profile.id == profile.id:
+            _quietly(details.status_changed)
+
+    def _library_scrolled(self, away_from_top: bool) -> None:
+        """The header folds while the library is scrolled and opens at the top."""
+        header = getattr(self, "header", None)
+        if header is None:
+            return
+        _quietly(header.scrolling)
+        _quietly(lambda: header.set_collapsed(away_from_top))
 
     #: The list starts alphabetical, which is what a library of names wants.
     sort_column = "title"
@@ -478,7 +590,14 @@ class App(tk.Tk):
         )
         scroll = ttk.Scrollbar(self.grid_frame, orient="vertical",
                                command=self.grid_canvas.yview)
-        self.grid_canvas.configure(yscrollcommand=scroll.set)
+
+        def grid_scrolled(first, last) -> None:
+            scroll.set(first, last)
+            self._library_scrolled(float(first) > 0.001)
+
+        self.grid_canvas.configure(yscrollcommand=grid_scrolled)
+        # A wheel notch glides instead of jumping a row of covers.
+        self._glide = motion.SmoothScroll(self.grid_canvas)
         self.grid_canvas.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
         self.grid_inner = ttk.Frame(self.grid_canvas)
@@ -499,12 +618,16 @@ class App(tk.Tk):
         if getattr(event, "state", 0) & 0x0004:  # Ctrl held: resize, not scroll
             return self._zoom_wheel(event)
         if getattr(event, "num", None) == 4:
-            step = -3
+            notches = -1.0
         elif getattr(event, "num", None) == 5:
-            step = 3
+            notches = 1.0
         else:
-            step = -int(event.delta / 40) or (-1 if event.delta > 0 else 1)
-        self.grid_canvas.yview_scroll(step, "units")
+            notches = -event.delta / 120 or (-1.0 if event.delta > 0 else 1.0)
+        glide = getattr(self, "_glide", None)
+        if glide is not None:
+            glide.by(notches)
+        else:
+            self.grid_canvas.yview_scroll(round(notches * 3), "units")
         return "break"
 
     def _zoom_wheel(self, event) -> str:
@@ -524,6 +647,11 @@ class App(tk.Tk):
                      self.config_data)
             for profile in shown
         ]
+        self._tile_status = {
+            p.id: status.label(status.effective(
+                p, history[p.id].seconds if p.id in history else 0.0))
+            for p in shown
+        }
         for child in self.grid_inner.winfo_children():
             child.destroy()
         self._tiles = {}
@@ -545,7 +673,10 @@ class App(tk.Tk):
                          wraplength=self._cover_size()[0], justify="center",
                          anchor="center")
         name.pack(fill="x", pady=(6, 0))
-        played = ttk.Label(tile, text=card.time_played if card.time_played != "-" else "",
+        # The status as a small badge, then the time: "Playing  ·  12h 40m".
+        shown_status = getattr(self, "_tile_status", {}).get(card.id, "")
+        time_text = card.time_played if card.time_played != "-" else ""
+        played = ttk.Label(tile, text="  ·  ".join(t for t in (shown_status, time_text) if t),
                            style="TileMuted.TLabel", anchor="center")
         played.pack(fill="x")
         tile._labels = (cover, name, played)  # type: ignore[attr-defined]
@@ -653,9 +784,32 @@ class App(tk.Tk):
             finally:
                 self._fetching_covers = False
             if got:
-                self.after(0, self.refresh)
+                # Through the inbox, not after(): this is a worker thread.
+                self._later(self.refresh)
 
         threading.Thread(target=work, daemon=True).start()
+
+    # -- background work ---------------------------------------------------------
+    def _later(self, action) -> None:
+        """Run ``action`` on Tk's thread, soon. Safe to call from any thread."""
+        inbox = getattr(self, "_inbox", None)
+        if inbox is None:  # the tests build the window without one
+            action()
+            return
+        inbox.put(action)
+
+    def _drain(self) -> None:
+        while True:
+            try:
+                action = self._inbox.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                action()
+            except Exception:
+                log.debug("a background update failed", exc_info=True)
+        with contextlib.suppress(tk.TclError):
+            self.after(50, self._drain)
 
     # -- right-click ------------------------------------------------------
     def _row_menu(self, event) -> None:
@@ -666,13 +820,27 @@ class App(tk.Tk):
     def _card_menu(self, event, game_id: str) -> None:
         self._select_card(game_id)
         menu = tk.Menu(self, tearoff=0)
-        menu.add_command(label="▶  Play", command=self.play_selected)
+        profile = self.selected_profile()
+        playable = profile is not None and status.can_play(profile)
+        menu.add_command(label="▶  Play", command=self.play_selected,
+                         state="normal" if playable else "disabled")
+        if not playable:
+            menu.add_command(label="Set the game's file…", command=self.set_game_file)
         menu.add_command(label="Details…", command=self.open_details)
         menu.add_command(label="Screenshots folder", command=self.open_gallery)
-        profile = self.selected_profile()
         linked = profile is not None and vndb_page(profile)[1]
         menu.add_command(label="Open on VNDB" if linked else "Search on VNDB",
                          command=self.open_vndb_page)
+        menu.add_separator()
+        # Set status: the current one ticked.
+        statuses = tk.Menu(menu, tearoff=0)
+        history = Playtime().get(game_id) if profile is not None else None
+        current = status.effective(profile, history.seconds) if profile is not None else ""
+        self._status_choice = tk.StringVar(value=current)
+        for key, name in status.LABELS.items():
+            statuses.add_radiobutton(label=name, value=key, variable=self._status_choice,
+                                     command=lambda k=key, i=game_id: self.set_status(k, i))
+        menu.add_cascade(label="Set status", menu=statuses)
         menu.add_separator()
         menu.add_command(label="Rename…", command=self.rename_selected)
         menu.add_command(label="VNDB link…", command=self.relink_selected)
@@ -691,6 +859,103 @@ class App(tk.Tk):
             with contextlib.suppress(Exception):
                 self._details.destroy()
         self._details = DetailsWindow(self, profile)
+
+    def open_stats(self) -> None:
+        """The Stats window - built now, gone when closed."""
+        from .stats_window import StatsWindow
+
+        if self._stats is not None:
+            with contextlib.suppress(Exception):
+                if self._stats.winfo_exists():
+                    self._stats.lift()
+                    self._stats.focus_set()
+                    return
+        self._stats = StatsWindow(self)
+
+    # -- the profile: name, avatar, background, and the two motion switches --
+    def _profile_menu(self) -> tk.Menu:
+        config = self.config_data
+        menu = tk.Menu(self, tearoff=0)
+        menu.add_command(label="Display name…", command=self.change_profile_name)
+        menu.add_command(label="Change avatar…", command=lambda: self.change_profile_picture(
+            "avatar"))
+        menu.add_command(label="Change background…", command=lambda: self.change_profile_picture(
+            "background"))
+        menu.add_command(label="Remove avatar", command=lambda: self.remove_profile_picture(
+            "avatar"), state="normal" if config.profile_avatar else "disabled")
+        menu.add_command(label="Remove background",
+                         command=lambda: self.remove_profile_picture("background"),
+                         state="normal" if config.profile_background else "disabled")
+        menu.add_separator()
+        self._reduce_var = tk.BooleanVar(value=config.reduce_motion)
+        menu.add_checkbutton(label="Reduce motion", variable=self._reduce_var,
+                             command=self.toggle_reduce_motion)
+        self._intro_var = tk.BooleanVar(value=config.launch_intro)
+        menu.add_checkbutton(label="Play an intro while a game starts",
+                             variable=self._intro_var, command=self.toggle_launch_intro)
+        return menu
+
+    def _profile_menu_at(self, event) -> None:
+        with contextlib.suppress(Exception):
+            self._profile_menu().tk_popup(event.x_root, event.y_root)
+
+    def _profile_menu_button(self) -> None:
+        with contextlib.suppress(Exception):
+            x, y = self.winfo_pointerxy()
+            self._profile_menu().tk_popup(x, y)
+
+    def _profile_changed(self) -> None:
+        config = self.config_data
+        with contextlib.suppress(Exception):
+            config.save()
+        with contextlib.suppress(Exception):
+            self.header.set_profile(name=config.profile_name, avatar=config.profile_avatar,
+                                    background=config.profile_background)
+
+    def change_profile_name(self) -> None:
+        typed = simpledialog.askstring("Display name", "The name over your library:",
+                                       initialvalue=self.config_data.profile_name, parent=self)
+        if typed is None:
+            return
+        self.config_data.profile_name = " ".join(typed.split())[:40]
+        self._profile_changed()
+
+    def change_profile_picture(self, kind: str) -> None:
+        """Pick a picture (a GIF or WebP may move) and keep a copy of it."""
+        chosen = filedialog.askopenfilename(
+            title="Choose an avatar" if kind == "avatar" else
+            "Choose a background (a picture, or an animated GIF / WebP)",
+            filetypes=profile_header.PICTURE_TYPES, parent=self)
+        if not chosen:
+            return
+        try:
+            stored = profile_header.store_picture(chosen, kind)
+        except OSError as exc:
+            messagebox.showerror("VNPresence", f"Could not use that picture:\n{exc}")
+            return
+        setattr(self.config_data, f"profile_{kind}", str(stored))
+        self._profile_changed()
+        self.status.set("Avatar changed." if kind == "avatar" else "Background changed.")
+
+    def remove_profile_picture(self, kind: str) -> None:
+        """Back to the default. The copy stays in the profile folder."""
+        setattr(self.config_data, f"profile_{kind}", "")
+        self._profile_changed()
+
+    def toggle_reduce_motion(self) -> None:
+        self.config_data.reduce_motion = bool(self._reduce_var.get())
+        motion.set_reduced(self.config_data.reduce_motion)
+        with contextlib.suppress(Exception):
+            self.config_data.save()
+        self.status.set("Motion reduced: everything arrives without moving."
+                        if self.config_data.reduce_motion else "Motion is back on.")
+
+    def toggle_launch_intro(self) -> None:
+        self.config_data.launch_intro = bool(self._intro_var.get())
+        with contextlib.suppress(Exception):
+            self.config_data.save()
+        self.status.set("An intro will play while a game starts." if
+                        self.config_data.launch_intro else "No intro when a game starts.")
 
     def _repair_double_counting(self) -> None:
         """Once, after updating: take back evenings that were counted twice."""
@@ -779,7 +1044,11 @@ class App(tk.Tk):
             return
         self.privacy_var.set(profile.privacy.value)
         self.load_note()
-        self.status.set(PRIVACY_HELP[profile.privacy])
+        if not status.can_play(profile):
+            self.status.set(f"{profile.title} is in your backlog with no file to run yet - "
+                            "right-click it and choose “Set the game's file…”.")
+        else:
+            self.status.set(PRIVACY_HELP[profile.privacy])
         if hasattr(self, "_tiles"):
             self._paint_selection()
 
@@ -796,10 +1065,17 @@ class App(tk.Tk):
         self.tree.tag_configure("odd", background=self.palette.stripe)
         with contextlib.suppress(Exception):
             self.view_switch.recolor(self.palette)
+        with contextlib.suppress(Exception):
+            self.status_chips.recolor(self.palette)
+        with contextlib.suppress(Exception):
+            self.header.recolor(self.palette)
         # An open game page is drawn in the old colours: draw it again.
         details = getattr(self, "_details", None)
         if details is not None:
             _quietly(details.rebuild)
+        stats_window = getattr(self, "_stats", None)
+        if stats_window is not None:
+            _quietly(stats_window.rebuild)
         # Placeholder cards are drawn in the theme's colours: draw them again.
         getattr(self, "_tile_cache", {}).clear()
         with contextlib.suppress(Exception):
@@ -893,6 +1169,73 @@ class App(tk.Tk):
                 "executable instead of the launcher.",
             )
         self.status.set(f"Added {title}")
+
+    def add_to_backlog(self) -> None:
+        """A novel you mean to read, from VNDB, with nothing to run yet.
+
+        Play stays off until its file is set (right-click -> Set the game's
+        file...). It never reaches the VNDB list as anything: the backlog is
+        kept on this computer.
+        """
+        typed = simpledialog.askstring(
+            "Add to backlog",
+            "Type the novel's name, or paste its VNDB link\n(e.g. https://vndb.org/v2002):",
+            parent=self,
+        )
+        if not typed or not typed.strip():
+            return
+        typed = typed.strip()
+        candidates, problem = self._candidates(typed)
+        metadata = candidates[0] if candidates else None
+        if metadata is None or not messagebox.askyesno(
+            "Add to backlog",
+            f"Add this one to your backlog?\n\n{metadata.title}" if metadata else
+            f"{problem or ''}Nothing on VNDB matches “{typed}”.\n\nTry another name?",
+        ):
+            metadata, typed_name = self._ask_for_another(typed, candidates)
+            if metadata is None:
+                if not typed_name or not messagebox.askyesno(
+                    "Add to backlog", f"Add “{typed_name}” without a VNDB match?"
+                ):
+                    return
+                typed = typed_name
+        title = metadata.title if metadata else typed
+        profile = GameProfile(
+            id=self.library.unique_id(title),
+            title=title,
+            vndb_id=_vndb_id_of(metadata),
+            privacy=PrivacyMode(self.config_data.default_privacy),
+        )
+        status.change(profile, status.BACKLOG)
+        self.library.save(profile)
+        self.refresh()
+        self.status.set(f"Added {title} to your backlog.")
+
+    def set_game_file(self) -> None:
+        """Give a backlog game (or any game) the file Play starts."""
+        profile = self.selected_profile()
+        if profile is None:
+            return
+        path = filedialog.askopenfilename(
+            title=f"Select the executable for {profile.title}",
+            filetypes=[("Programs", "*.exe"), ("All files", "*.*")],
+        )
+        if not path:
+            return
+        rom = self._ask_for_the_emulator(path)
+        if rom is False:
+            return
+        if rom:
+            path, rom_path = rom
+            profile.args = [rom_path]
+        window_match = self._ask_emulator(path)
+        if window_match is False:
+            return
+        profile.path = path
+        profile.window_match = window_match or None
+        self.library.save(profile)
+        self.refresh()
+        self.status.set(f"{profile.title} can be played now.")
 
     def _ask_for_the_emulator(self, path: str):
         """Picked a ROM? Offer to point at the emulator instead.
@@ -1338,10 +1681,49 @@ class App(tk.Tk):
         if profile is None:
             messagebox.showinfo("VNPresence", "Pick a game first.")
             return
+        if not status.can_play(profile):
+            if messagebox.askyesno(
+                "VNPresence",
+                f"{profile.title} is in your backlog without a file to run.\n\n"
+                "Pick its executable now?",
+            ):
+                self.set_game_file()
+            return
         self.session = GameSession(profile, self.config_data)
         self.worker = threading.Thread(target=self._run_session, daemon=True)
         self.worker.start()
+        self._show_intro(profile)
         self.after(REFRESH_WHILE_PLAYING, self.keep_the_total_fresh)
+
+    def _show_intro(self, profile: GameProfile) -> None:
+        """The launch intro, when it is switched on. It runs beside the game
+        starting, never in front of it."""
+        if not getattr(self.config_data, "launch_intro", False) or motion.REDUCED:
+            return
+        try:
+            from .intro import LaunchIntro
+
+            client = VNDBClient(cache_days=self.config_data.cache_days)
+            metadata = client.peek(profile.vndb_id) if profile.vndb_id else None
+            card = card_for(profile, Playtime().get(profile.id), metadata, self.config_data)
+            if self._intro is not None:
+                _quietly(self._intro.close)
+            self._intro = LaunchIntro(self, profile, card, self.palette)
+        except Exception:
+            log.debug("the launch intro could not be shown", exc_info=True)
+            self._intro = None
+
+    def _intro_event(self, kind: str, message: str) -> None:
+        """Hand the intro what the session learned (runs on Tk's thread)."""
+        intro = getattr(self, "_intro", None)
+        if intro is None:
+            return
+        if kind == "launch":
+            found = re.search(r"pid (\d+)", message)
+            if found:
+                _quietly(lambda: intro.game_started(int(found.group(1))))
+        elif kind in ("error", "ended"):
+            _quietly(intro.close)
 
     def _run_session(self) -> None:
         assert self.session is not None
@@ -1355,6 +1737,7 @@ class App(tk.Tk):
             log.exception("session crashed")
             self._set_status(f"Error: {exc}")
         finally:
+            self._later(lambda: self._intro_event("ended", ""))
             # The session has just written the evening to the history. Without
             # this the Time read column would go on showing what it said when
             # the window opened, which reads as "it never updates" - and was
@@ -1379,6 +1762,10 @@ class App(tk.Tk):
             self.status.set("Stopping…")
 
     def _on_event(self, kind: str, message: str) -> None:
+        if kind == "launch":
+            self._later(lambda: self._intro_event(kind, message))
+        if kind == "status":  # a backlog game just became one being played
+            self._later(self.refresh)
         if kind == "screenshot":
             self._set_status(f"\U0001f4f7 {message}")
             # An open details page for this game shows the new picture at once.
@@ -1405,6 +1792,8 @@ class App(tk.Tk):
         self.after(0, lambda: self.status.set(text))
 
     def _on_close(self) -> None:
+        with contextlib.suppress(Exception):
+            self.header.stop()
         self._remember_window()
         if self.session is not None:
             self.session.stop()

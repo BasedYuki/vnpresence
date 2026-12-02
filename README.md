@@ -166,22 +166,35 @@ It opens maximized, and remembers how you left it: maximized, or the size you
 dragged it to.
 
 ```
-┌─ Your library ──────────────────── Theme [Midnight ▾] [GitHub ↗] [Updates] ─┐
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ (●)  Yuki                                       (soft glows drift behind)   │
+│      34      8        9        7         5          3         449           │
+│      GAMES   PLAYING  BACKLOG  FINISHED  COMPLETED  DROPPED   HOURS         │
+├─────────────────────────────────────────────────────────────────────────────┤
+│ [All 34] Playing 8  Backlog 9  Finished 7 …   [Stats] [Profile ▾] Theme […]│
 │ [☰ List][▦ Grid] [ filter…                                    ]  [Clear]    │
 │ ┌────────────────────────────────────────────────────────────────────────┐  │
-│ │ Game                Time played  Last played  Sessions  Privacy VNDB   │  │
-│ │ Mahoutsukai no Yoru     41h 21m        Today        18     full v777   │  │
-│ │ STEINS;GATE             12h 40m    Yesterday         7     full v2002  │  │
-│ │ Muv-Luv Alternative         58h   4 days ago        22     full v92    │  │
-│ │ MAMIYA                        -        Never         -     full v18773 │  │
+│ │ Game                 Status    Time played  Last played  Sessions …  │  │
+│ │ Mahoutsukai no Yoru  Playing       41h 21m        Today        18     │  │
+│ │ STEINS;GATE          Finished      12h 40m    Yesterday         7     │  │
+│ │ Muv-Luv Alternative  On hold           58h   4 days ago        22     │  │
+│ │ MAMIYA               Backlog             -        Never         -     │  │
 │ └────────────────────────────────────────────────────────────────────────┘  │
-│ [ ▶ Play ]  [Add game…]                                          [Stop]     │
+│ [ ▶ Play ]  [Add game…] [Add to backlog…]                        [Stop]     │
 │ [Details…] [VNDB link…] [Rename…] [Time played…] [Remove]                   │
 │ Privacy [full ▾]  New games [full ▾]   ☐ Auto-detect   ☐ Start with Windows │
 │ Route / chapter: [ Chapter 7 - The Witch's Hill        ] [Set] [Clear]      │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
+- **Your header.** Your name, a round avatar and the library in numbers:
+  games, how many you are playing, waiting in the backlog, finished,
+  completed, dropped (and *on hold*, once anything is), and your hours. Click
+  a number to show just those games; click **Hours** for Stats. Right-click
+  the header - or **Profile ▾** - to set your name, avatar and background. Scroll
+  the library and the header folds into a slim bar so the games get the room.
+- **Status chips.** The row under the header filters the library the same way
+  (**All**, **Playing**, **Backlog**, …). The choice is remembered.
 - **List or grid.** The list is a sortable table; the grid is your covers on a
   shelf, the way PCSX2 shows a library. `Ctrl+G` flips between them and the
   choice is kept. Covers come from VNDB, are downloaded once into the cache
@@ -207,6 +220,69 @@ dragged it to.
 - **GitHub ↗** opens this project: the source, the releases, and where to
   report a bug.
 
+### Status and the backlog
+
+Every game has a status: **Playing**, **Backlog**, **Finished**,
+**Completed** (every route done), **On hold** or **Dropped**. You never have to
+set one - a game you have time in counts as *Playing*, one you have not
+started as *Backlog* - but you can: right-click a game → **Set status**, or use
+the chips on its page.
+
+- **Add to backlog…** adds a novel you have not got yet - just its name,
+  linked to VNDB, no file. Play asks for the file the first time
+  (right-click → **Set the game's file…** does it too).
+- Starting a backlog game moves it to *Playing* by itself, once. Finished,
+  dropped and on-hold games stay as they are when you read them again.
+- Ticking the last route on a finished game offers to mark it *Completed*.
+- The first time a game becomes playing, finished or completed, that day is
+  noted, which is where **Finished per year** in Stats comes from.
+- With a VNDB token that can write to your list, a status change goes to
+  VNDB too (Playing, Finished, Stalled, Dropped). **The backlog stays on your
+  computer** - VNPresence never adds anything to your VNDB wishlist.
+
+### Your profile
+
+**Profile ▾** (or a right-click on the header):
+
+| | |
+|---|---|
+| **Display name…** | Shown in the header. Never sent anywhere. |
+| **Change avatar…** | Any picture; shown round. Without one, your initials. |
+| **Change background…** | A picture, a GIF or an animated WebP behind the header. It is copied into the VNPresence folder, so moving the original is fine. |
+| **Remove avatar / background** | Back to the initials, or to the default glows. |
+| **Reduce motion** | Turns off every animation: the drifting glows, the header folding, smooth scrolling, fades, and the launch intro. |
+| **Play an intro while a game starts** | The launch intro, below. Off until you turn it on. |
+
+An animated background is kept light: frames shorter than 33 ms are merged
+(30 fps at most), a long animation is thinned to fit about 48 MB, and it
+stops while the window is minimized, while the header is folded, and while
+you scroll. Without a background, a few soft glows in your theme's colours
+drift slowly behind the header - drawn once, then only moved.
+
+### Stats
+
+**Stats** (or a click on **Hours**) opens your whole library as one reader,
+in its own window:
+
+- **Overview** - total time, games played, sessions, the average session,
+  your current and longest streak of days, and your best day.
+- **Time** - hours per month and per year, the last year day by day, and
+  which weekdays and hours of the day you read at.
+- **Games** - the most read, finished per year, and how many are in each
+  status. A private or 18+ game shows its name, never its cover.
+
+Everything is counted from the files on your computer; nothing is fetched.
+
+### The launch intro
+
+Turned on in **Profile ▾ → Play an intro while a game starts**, pressing Play shows a short card -
+the game's colours, its cover and its name - while the game starts. It never
+holds the game back: the game launches at the same moment, and the card goes
+as soon as the game's window appears, when you click it or press `Esc`, or
+after three seconds at most. A game's page → **Settings** → **Launch intro**
+lets you choose your own GIF or animated WebP for it. A private or 18+ game
+gets a plain card with no cover or name.
+
 ### A game's page
 
 ```
@@ -216,15 +292,18 @@ dragged it to.
 │ │      │  Now reading: Colette                                                        │
 │ └──────┘  [▶ Play] [VNDB v3770]                                                       │
 └───────────────────────────────────────────────────────────────────────────────────────┘
+ AT A GLANCE                                       YOU
+ Eustia, a winged girl in a city that fell …       Playing · 32h 09m (78% of ~41h) · Routes 2 / 5
+ On Colette  ·  next: Eris                         VNDB  Long · 8.1 · August · 2011
  PLAYED 32h 09m │ LAST 7 DAYS 7h 25m │ SESSIONS 31 │ LAST PLAYED Today │ STREAK 7 days
  [Overview] Routes & Notes  Sessions  About  Screenshots  Settings
 ┌───────────────────────────────────────────────────────────────────────────────────────┐
 │ Last six months                          │ How far through       78% · ~41h           │
 │      May    Jun    Jul    Aug    Sep    Oct  │ ██████████████████░░░░░                │
 │ Mon  ▫▫▫▫▫▫▫▫▫▫▪▪▫▪▫▪■▪▪▫■▪▫■■             │                                          │
-│ Wed  ▫▫▫▫▫▫▫▫▪▫▪■▪■■▪▫■▪▪▫▪■▪▫▪             │ On your VNDB list                       │
-│ Fri  ▫▫▫▫▫▫▫▫▫▪▫▪▫▪▫▫▪▫▪▪▪▫■▫■              │ [Playing][Finished][Stalled]            │
-│ Current streak 7 · Longest 8 · Best day 2h 11m │ [Dropped]  Rating [9 ▾]              │
+│ Wed  ▫▫▫▫▫▫▫▫▪▫▪■▪■■▪▫■▪▪▫▪■▪▫▪             │ Status                                   │
+│ Fri  ▫▫▫▫▫▫▫▫▫▪▫▪▫▪▫▫▪▫▪▪▪▫■▫■              │ [Playing][Backlog][Finished]            │
+│ Current streak 7 · Longest 8 · Best day 2h 11m │ [Completed][On hold][Dropped] Rating [9]│
 └───────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -234,13 +313,19 @@ reads well on your theme), so no two pages look the same. A private or 18+
 game shows no cover here at all - just a gradient - and none of VNDB's
 details that would say which novel it is.
 
+- **At a glance**: a few spoiler-free lines from VNDB about the novel, its
+  length, rating, developer and year, then where *you* are - status, time
+  against its length, routes - and where you left off: the route you are on
+  and the next one not finished. It only uses what is already saved, so it
+  opens instantly and works offline. A private game keeps just your own
+  numbers.
 - **The numbers**: time played, the last seven days, sessions, when you last
   played, and your current streak of days in a row.
 - **Overview**: a heatmap of the last six months, one square per day, darker
   for longer evenings - point at a square for the exact time. Under it your
   current and longest streak and your best day. Beside it, how far through you
-  are next to VNDB's average length (a guide, not a finish line), and your
-  VNDB list status and rating.
+  are next to VNDB's average length (a guide, not a finish line), the game's
+  status, and your VNDB rating.
 - **Routes & Notes**: write the novel's routes, tick them off as you finish
   them, and Discord shows **Routes 2/5** (never for a private game).
   **Reading** next to a route makes it the route on your activity. Notes are
@@ -336,6 +421,7 @@ merged.
 | Reading time | `%APPDATA%\VNPresence\playtime.yaml` | `~/.config/vnpresence/playtime.yaml` |
 | Route notes | `%APPDATA%\VNPresence\notes\` | `~/.config/vnpresence/notes/` |
 | Update state | `%APPDATA%\VNPresence\updates.json` | `~/.config/vnpresence/updates.json` |
+| Avatar, header background, intros | `%APPDATA%\VNPresence\profile\` | `~/.config/vnpresence/profile/` |
 
 Set `VNPRESENCE_HOME` to keep everything in one portable folder next to the `.exe`.
 
@@ -529,6 +615,9 @@ Every key it accepts:
 | `client_id` | global | A Discord application just for this game (advanced) |
 | `plugin` | - | Name of a state plugin (see [Plugins](#9-plugins)) |
 | `plugin_options` | `{}` | Options passed to that plugin |
+| `status` | from your time | `playing` / `backlog` / `finished` / `completed` / `stalled` (on hold) / `dropped` |
+| `started_at`, `finished_at`, `completed_at` | - | The day the game first reached that status, `YYYY-MM-DD` - set for you |
+| `intro` | built-in | A GIF or WebP for this game's launch intro |
 
 ### Series that share one launcher
 
@@ -913,6 +1002,10 @@ Run `vnpresence doctor` first - it checks all of this and prints what is wrong.
 | Every game in my emulator shows up as the same novel | Each one needs its own `window_match` - `vnpresence emulators` prints it. Without one, the emulator answers for its whole library |
 | Every game in a series shows up as the same novel | Fixed in 0.11.0 - they share a launcher and were matched by name. Update, or point each profile at the game's own .exe |
 | A game shows no cover art | It has no VNDB match. `vnpresence rematch --all`, or **VNDB link…** in the window |
+| Play is greyed out in a game's right-click menu | It is in the backlog with no file yet - right-click → **Set the game's file…** |
+| A status change did not reach VNDB | The token needs **Write to my list**, and the game must be linked. The backlog is never sent, on purpose |
+| The header background does not move | Reduce motion is on, the window is minimized, or the header is folded - it rests until you scroll back up |
+| The app feels busy on an old laptop | **Profile ▾ → Reduce motion** stops every animation |
 | A fan translation or remake shows the original's name | VNDB has no separate entry for it. Keep the cover, change the name: `vnpresence rename <game> "..."` |
 | It matched the wrong entry with the same name | Repoint it with `vnpresence link <game> <vndb link>`, or **VNDB link…** in the window. The link is exact; a name is not |
 | The reading total keeps rising while I am in another window | Run `vnpresence focus <game>` and move around: it prints which window has the focus, how long since you touched anything, and what that counts as. If every line says `reading`, check `focused_time_only` in `config.yaml` and that you are on 0.14.0 or newer (`vnpresence --version`) |

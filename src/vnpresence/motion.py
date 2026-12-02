@@ -23,8 +23,27 @@ import tkinter as tk
 from tkinter import font as tkfont
 from tkinter import ttk
 
-from .easing import FRAME_MS, RISE_PX, SLIDE_MS, frames, lerp
+from .easing import (
+    FADE_MS,
+    FRAME_MS,
+    HOVER_MS,
+    RISE_PX,
+    SCROLL_MS,
+    SLIDE_MS,
+    frames,
+    lerp,
+    scroll_target,
+)
 from .theme import Palette, _mix
+
+#: "Reduce motion" (Settings): every tween lands on its last frame at once.
+#: One switch, read when a movement starts, so it covers every control.
+REDUCED = False
+
+
+def set_reduced(value: bool) -> None:
+    global REDUCED
+    REDUCED = bool(value)
 
 
 class Tween:
@@ -38,9 +57,22 @@ class Tween:
         self.widget = widget
         self._job = None
 
-    def run(self, step, duration_ms: int = SLIDE_MS, done=None) -> None:
+    @property
+    def running(self) -> bool:
+        return self._job is not None
+
+    def run(self, step, duration_ms: int = SLIDE_MS, done=None, *,
+            linear: bool = False) -> None:
+        """``linear`` hands ``step`` plain 0-1 time, for movements that ease
+        their parts themselves (the header's staggered entrance)."""
         self.cancel()
-        plan = frames(duration_ms)
+        if REDUCED:
+            plan = [1.0]
+        elif linear:
+            count = max(round(duration_ms / FRAME_MS), 1)
+            plan = [i / count for i in range(1, count + 1)]
+        else:
+            plan = frames(duration_ms)
 
         def tick(index: int = 0) -> None:
             self._job = None
@@ -60,6 +92,112 @@ class Tween:
             with contextlib.suppress(Exception):
                 self.widget.after_cancel(self._job)
             self._job = None
+
+
+def fade_in(window, duration_ms: int = FADE_MS) -> None:
+    """A new window arriving softly instead of popping. Windows only does
+    window transparency; anywhere it is refused the window simply appears."""
+    if REDUCED:
+        return
+    try:
+        window.attributes("-alpha", 0.0)
+    except Exception:
+        return
+
+    def step(t: float) -> None:
+        window.attributes("-alpha", t)
+
+    Tween(window).run(step, duration_ms,
+                      done=lambda: _quiet(lambda: window.attributes("-alpha", 1.0)))
+
+
+def _quiet(action) -> None:
+    with contextlib.suppress(Exception):
+        action()
+
+
+class ColourFade:
+    """Eases canvas items from one fill colour to another - a hover that
+    warms up over 150 ms instead of flicking on. One per hover target; a new
+    fade starts from the colour the last one had reached."""
+
+    def __init__(self, canvas, items, colour: str) -> None:
+        self.canvas = canvas
+        self.items = list(items)
+        self.colour = colour
+        self._tween = Tween(canvas)
+
+    def to(self, colour: str, duration_ms: int = HOVER_MS) -> None:
+        start = self.colour
+        if start == colour and not self._tween.running:
+            return
+
+        def step(t: float) -> None:
+            self.colour = _mix(start, colour, t)
+            for item in self.items:
+                self.canvas.itemconfigure(item, fill=self.colour)
+
+        self._tween.run(step, duration_ms)
+
+    def set(self, colour: str) -> None:
+        self._tween.cancel()
+        self.colour = colour
+        for item in self.items:
+            with contextlib.suppress(tk.TclError):
+                self.canvas.itemconfigure(item, fill=colour)
+
+
+class SmoothScroll:
+    """Mouse-wheel scrolling of a canvas that glides a notch in ``SCROLL_MS``.
+
+    Works in pixels against the scroll region, so a notch is the same
+    distance however long the shelf is. A notch that arrives mid-glide sets
+    off from where the last one was heading, so spinning the wheel fast keeps
+    its speed rather than stuttering. ``on_scroll`` hears about every move
+    (the header folds with it, the drifting background rests during it).
+    """
+
+    #: One wheel notch, in pixels.
+    NOTCH = 120
+
+    def __init__(self, canvas, on_scroll=None) -> None:
+        self.canvas = canvas
+        self.on_scroll = on_scroll
+        self._tween = Tween(canvas)
+        self._target: float | None = None
+
+    def _geometry(self) -> tuple[float, float]:
+        """(content height, how far it can scroll), in pixels."""
+        region = str(self.canvas.cget("scrollregion") or "").split()
+        height = float(region[3]) - float(region[1]) if len(region) == 4 else 0.0
+        view = float(self.canvas.winfo_height() or 0)
+        return height, max(height - view, 0.0)
+
+    def position(self) -> float:
+        height, _ = self._geometry()
+        return float(self.canvas.yview()[0]) * height
+
+    def by(self, notches: float) -> None:
+        height, top = self._geometry()
+        if height <= 0:
+            return
+        here = self.position()
+        pending = self._target if (self._target is not None and self._tween.running) else here
+        target = scroll_target(pending, notches * self.NOTCH, top)
+        self._target = target
+        if REDUCED:
+            self._go(target, height)
+            return
+
+        def step(t: float) -> None:
+            self._go(lerp(here, target, t), height)
+
+        self._tween.run(step, SCROLL_MS)
+
+    def _go(self, pixels: float, height: float) -> None:
+        self.canvas.yview_moveto(pixels / height if height else 0)
+        if self.on_scroll is not None:
+            self.on_scroll()
 
 
 def round_rect(canvas, x0, y0, x1, y1, radius, **options):
@@ -90,19 +228,36 @@ class _PillRow(tk.Canvas):
         self.selected = 0
         self.hovered: int | None = None
         self._tween = Tween(self)
-        self._slots: list[tuple[float, float]] = []
-        x = 3 if track else 0
-        for text in labels:
-            width = self.font.measure(text) + 2 * self.PAD_X
-            self._slots.append((x, x + width))
-            x += width + self.GAP
-        self.configure(width=int(x - self.GAP + (3 if track else 0)))
+        self._fades: list[ColourFade] = []
+        self._measure()
         self._pill_at = list(self._slots[0])
         self.recolor(palette)
         self.bind("<Button-1>", self._clicked)
         self.bind("<Motion>", self._hover)
         self.bind("<Leave>", lambda _e: self._hover(None))
         self.configure(cursor="hand2")
+
+    def _measure(self) -> None:
+        self._slots = []
+        x = 3 if self.track else 0
+        for text in self.labels:
+            width = self.font.measure(text) + 2 * self.PAD_X
+            self._slots.append((x, x + width))
+            x += width + self.GAP
+        self.configure(width=int(x - self.GAP + (3 if self.track else 0)))
+
+    def relabel(self, labels: list[str], selected: int | None = None) -> None:
+        """New words on the same control - a count went up - without a jump:
+        the pill lands on the (re-measured) chosen slot at once."""
+        if labels == self.labels and (selected is None or selected == self.selected):
+            return
+        self.labels = list(labels)
+        self._measure()
+        index = self.selected if selected is None else selected
+        index = min(max(index, 0), len(self._slots) - 1)
+        self.selected = index
+        self._pill_at = list(self._slots[index])
+        self._draw()
 
     # -- drawing ------------------------------------------------------------
     def recolor(self, palette: Palette) -> None:
@@ -139,14 +294,17 @@ class _PillRow(tk.Canvas):
         self._pill = round_rect(self, self._pill_at[0], top, self._pill_at[1], bottom,
                                 self.RADIUS, fill=self._pill_colour(), outline="")
         self._texts = []
+        self._fades = []
         for index, (x0, x1) in enumerate(self._slots):
-            self._texts.append(self.create_text((x0 + x1) / 2, self.HEIGHT / 2,
-                                                text=self.labels[index], font=self.font,
-                                                fill=self._text_colour(index)))
+            colour = self._text_colour(index)
+            item = self.create_text((x0 + x1) / 2, self.HEIGHT / 2,
+                                    text=self.labels[index], font=self.font, fill=colour)
+            self._texts.append(item)
+            self._fades.append(ColourFade(self, [item], colour))
 
     def _paint_texts(self) -> None:
-        for index, item in enumerate(self._texts):
-            self.itemconfigure(item, fill=self._text_colour(index))
+        for index, fade in enumerate(self._fades):
+            fade.set(self._text_colour(index))
 
     # -- movement -----------------------------------------------------------
     def glide_to(self, index: int, *, animate: bool = True) -> None:
@@ -177,8 +335,11 @@ class _PillRow(tk.Canvas):
     def _hover(self, event) -> None:
         hovered = None if event is None else self._index_at(event.x)
         if hovered != self.hovered:
-            self.hovered = hovered
-            self._paint_texts()
+            before, self.hovered = self.hovered, hovered
+            # Only the two labels that changed ease; the rest stay put.
+            for index in {before, hovered} - {None}:
+                if index < len(self._fades):
+                    self._fades[index].to(self._text_colour(index))
 
     def _clicked(self, event) -> None:
         index = self._index_at(event.x)
@@ -209,6 +370,14 @@ class PillSwitch(_PillRow):
         value = self.variable.get()
         if value in self.values and self.values.index(value) != self.selected:
             self.glide_to(self.values.index(value))
+
+    def set_options(self, options: list[tuple[str, str]]) -> None:
+        """Change what is offered (a chip with a new count, or one that comes
+        and goes) and keep the pill on the chosen value."""
+        self.values = [value for value, _ in options]
+        current = self.variable.get()
+        index = self.values.index(current) if current in self.values else 0
+        self.relabel([text for _, text in options], index)
 
     def chosen(self, index: int) -> None:
         self.variable.set(self.values[index])
