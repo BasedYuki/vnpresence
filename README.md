@@ -28,6 +28,9 @@ and a link to its VNDB page - the way a normal game does.
 - Updates itself: it tells you when a new build is out and installs it
 - MIT licensed, no telemetry, nothing phoning home except VNDB
 
+**Get in touch** — Discord `reevengeee` · [@Yukisobased](https://x.com/Yukisobased) ·
+[open an issue](https://github.com/BasedYuki/vnpresence/issues) for bugs and for
+games that will not track.
 
 ---
 
